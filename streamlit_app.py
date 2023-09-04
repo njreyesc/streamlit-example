@@ -32,6 +32,7 @@ def send_telegram_message(text):
 scheduler = sched.scheduler(time.time, time.sleep)
 now = time.time()
 delay = 4 * 60 * 60 # 4 hours in seconds
+delay = 60 # 4 hours in seconds
 scheduler.enter(delay, 1, send_telegram_message("live check"))
 
 def check_web_page(url):
@@ -97,4 +98,4 @@ while True:
     # Sleep for one minute
     scheduler.run()
     
-    time.sleep(300)
+    time.sleep(30)
