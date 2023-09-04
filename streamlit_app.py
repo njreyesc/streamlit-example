@@ -76,7 +76,7 @@ def check_web_page(url):
     # Print the index of the substring
     #print(f"The substring '{substring}' was found at index {index}")
     pass
-    #send_telegram_message(f"Alert: Element '{substring}' was found at index {index}")
+    send_telegram_message(f"Alert: Element '{substring}' was found at index {index}")
   else:
     # Print a message that the substring was not found
     print(f"The substring '{substring}' was not found")
