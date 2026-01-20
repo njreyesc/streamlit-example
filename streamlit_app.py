@@ -1,102 +1,238 @@
 #!/usr/bin/env python
-from time import sleep
-import sched
+"""
+Website Registration Monitor
+Monitors specified URLs for registration availability and sends Telegram alerts.
+"""
+import os
+import sys
+import time
+import logging
+from pathlib import Path
+from typing import Optional
+
+import requests
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.common.keys import Keys
-from selenium.common import exceptions
-# This generates options automatically from the options.py file
-# and passes them to the Chrome class automatically
-#from advanced_selenium_options import Chrome, By
-# Import the requests library for sending HTTP requests
-import requests
+from selenium.common.exceptions import WebDriverException
 
 
-# Import the time library for sleeping
-import time
-# Define the Telegram bot token and chat ID (replace with your own values)
-bot_token = "6390811769:AAH0l4HRvA0YstpHvY_hIRjdGMmpAbu0Az0"
-chat_id = "5755699341"
-
-# Define a function to send a message to Telegram
-def send_telegram_message(text):
-    # Construct the Telegram API URL
-    api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    # Define the payload with chat ID and message text
-    payload = {"chat_id": chat_id, "text": text}
-    # Send a POST request and ignore the response
-    requests.post(api_url, data=payload)
-
-scheduler = sched.scheduler(time.time, time.sleep)
-now = time.time()
-delay = 4 * 60 * 60 # 4 hours in seconds
-delay = 60 # 4 hours in seconds
-scheduler.enter(delay, 1, send_telegram_message("live check"))
-
-def check_web_page(url):
-# Start Chrome
-  chrome_options = Options()
-  chrome_options.add_argument("--no-sandbox")
-  chrome_options.add_argument("--headless")
-  chrome_options.add_argument("--disable-dev-shm-usage")
-
-  driver = webdriver.Chrome(options=chrome_options)
-
-# Wait for the website to load
-  driver.get(url)
-
-# Wait for the page to load completely
-  driver.implicitly_wait(10)
-
-# Get the page source after executing javascript
-  page_source = driver.page_source
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('monitor.log'),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+logger = logging.getLogger(__name__)
 
 
-    # Print the result to the console
-#soup = BeautifulSoup(page_source, "html.parser")
-  file = open("demo.txt", "w", encoding="utf-8")
+class TelegramNotifier:
+    """Handles sending notifications via Telegram bot."""
 
-# Write the data to the file
-  file.write(page_source)
-  file.close()   
+    def __init__(self, bot_token: str, chat_id: str):
+        """
+        Initialize Telegram notifier.
 
-# Read the file content
-  file = open("demo.txt", "r", encoding="utf-8")
-  content = file.read()
-# Find the substring "bcd" in the content
-  substring = u"\u043d\u0438\u0442\u0435"
-  #substring = u"\u0440\u0435\u0433\u0438\u0441\u0442\u0440\u0430\u0446\u0438\u044f \u0437\u0430\u043a\u0440\u044b\u0442\u0430"
+        Args:
+            bot_token: Telegram bot API token
+            chat_id: Telegram chat ID to send messages to
+        """
+        self.bot_token = bot_token
+        self.chat_id = chat_id
+        self.api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
 
-# Find the index of the substring in the text
-  index = content.find(substring)
+    def send_message(self, text: str) -> bool:
+        """
+        Send a message to Telegram.
 
-# Check if the substring was found or not
-  if index != -1:
-    # Print the index of the substring
-    #print(f"The substring '{substring}' was found at index {index}")
-    pass
-    send_telegram_message(f"Alert: Element '{substring}' was found at index {index}")
-  else:
-    # Print a message that the substring was not found
-    print(f"The substring '{substring}' was not found")
-    send_telegram_message(f"Alert: Element '{substring}' was not found at index {index}. Registration is opened")
-  file.close()   
-# Print the page source
-#print(page_source)
+        Args:
+            text: Message text to send
 
-# Close the driver
-  driver.quit()
+        Returns:
+            True if message was sent successfully, False otherwise
+        """
+        try:
+            payload = {"chat_id": self.chat_id, "text": text}
+            response = requests.post(self.api_url, data=payload, timeout=10)
+            response.raise_for_status()
+            logger.info(f"Telegram message sent: {text}")
+            return True
+        except requests.exceptions.RequestException as e:
+            logger.error(f"Failed to send Telegram message: {e}")
+            return False
 
 
-# Loop forever
-while True:
-    # Run pending scheduled tasks
-    check_web_page("https://park-hodynskoepole.timepad.ru/event/2486709/")
-    time.sleep(5)
-    check_web_page("https://park-hodynskoepole.timepad.ru/event/2486530/")
-    # Sleep for one minute
-    scheduler.run()
-    
-    time.sleep(30)
+class WebsiteMonitor:
+    """Monitors websites for specific content changes."""
+
+    def __init__(self, notifier: TelegramNotifier):
+        """
+        Initialize website monitor.
+
+        Args:
+            notifier: TelegramNotifier instance for sending alerts
+        """
+        self.notifier = notifier
+        self.temp_file = Path("page_source.txt")
+
+    def _get_chrome_driver(self) -> webdriver.Chrome:
+        """
+        Create and configure Chrome WebDriver.
+
+        Returns:
+            Configured Chrome WebDriver instance
+        """
+        chrome_options = Options()
+        chrome_options.add_argument("--no-sandbox")
+        chrome_options.add_argument("--headless")
+        chrome_options.add_argument("--disable-dev-shm-usage")
+        chrome_options.add_argument("--disable-gpu")
+
+        return webdriver.Chrome(options=chrome_options)
+
+    def check_page(self, url: str, search_string: str) -> Optional[bool]:
+        """
+        Check if a specific string exists on a webpage.
+
+        Args:
+            url: URL to check
+            search_string: String to search for on the page
+
+        Returns:
+            True if string found, False if not found, None if error occurred
+        """
+        driver = None
+        try:
+            logger.info(f"Checking URL: {url}")
+
+            # Initialize Chrome driver
+            driver = self._get_chrome_driver()
+
+            # Load the page
+            driver.get(url)
+            driver.implicitly_wait(10)
+
+            # Get page source
+            page_source = driver.page_source
+
+            # Write to temporary file for debugging
+            with open(self.temp_file, "w", encoding="utf-8") as f:
+                f.write(page_source)
+
+            # Read and search for substring
+            with open(self.temp_file, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            # Check if search string exists
+            index = content.find(search_string)
+
+            if index != -1:
+                logger.info(f"String '{search_string}' found at index {index}")
+                self.notifier.send_message(
+                    f"Alert: Element '{search_string}' found on {url}\n"
+                    f"Registration appears to be CLOSED."
+                )
+                return True
+            else:
+                logger.info(f"String '{search_string}' not found - registration may be open")
+                self.notifier.send_message(
+                    f"Alert: Element '{search_string}' not found on {url}\n"
+                    f"Registration may be OPEN!"
+                )
+                return False
+
+        except WebDriverException as e:
+            logger.error(f"WebDriver error while checking {url}: {e}")
+            self.notifier.send_message(f"Error monitoring {url}: {str(e)}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error while checking {url}: {e}")
+            self.notifier.send_message(f"Unexpected error monitoring {url}: {str(e)}")
+            return None
+        finally:
+            if driver:
+                driver.quit()
+
+    def cleanup(self):
+        """Clean up temporary files."""
+        try:
+            if self.temp_file.exists():
+                self.temp_file.unlink()
+        except Exception as e:
+            logger.warning(f"Failed to clean up temp file: {e}")
+
+
+def load_config():
+    """
+    Load configuration from environment variables.
+
+    Returns:
+        dict: Configuration dictionary
+
+    Raises:
+        ValueError: If required environment variables are missing
+    """
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+
+    if not bot_token or not chat_id:
+        raise ValueError(
+            "Missing required environment variables: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID\n"
+            "Please set these in your environment or .env file"
+        )
+
+    return {
+        "bot_token": bot_token,
+        "chat_id": chat_id,
+        "check_interval": int(os.getenv("CHECK_INTERVAL", "30")),  # seconds
+        "search_string": os.getenv("SEARCH_STRING", "нитЕ"),  # default search string
+        "urls": [
+            "https://park-hodynskoepole.timepad.ru/event/2486709/",
+            "https://park-hodynskoepole.timepad.ru/event/2486530/"
+        ]
+    }
+
+
+def main():
+    """Main monitoring loop."""
+    try:
+        # Load configuration
+        config = load_config()
+        logger.info("Configuration loaded successfully")
+
+        # Initialize components
+        notifier = TelegramNotifier(config["bot_token"], config["chat_id"])
+        monitor = WebsiteMonitor(notifier)
+
+        # Send startup message
+        notifier.send_message("Website monitor started successfully")
+        logger.info("Monitor started - entering main loop")
+
+        # Main monitoring loop
+        while True:
+            for url in config["urls"]:
+                monitor.check_page(url, config["search_string"])
+                time.sleep(5)  # Small delay between URL checks
+
+            logger.info(f"Sleeping for {config['check_interval']} seconds")
+            time.sleep(config["check_interval"])
+
+    except ValueError as e:
+        logger.error(f"Configuration error: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        logger.info("Monitor stopped by user")
+        if 'monitor' in locals():
+            monitor.cleanup()
+        sys.exit(0)
+    except Exception as e:
+        logger.error(f"Unexpected error in main loop: {e}")
+        if 'notifier' in locals():
+            notifier.send_message(f"Monitor crashed: {str(e)}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

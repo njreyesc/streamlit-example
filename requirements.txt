@@ -1,5 +1,6 @@
-altair
-pandas
-streamlit
+# Core dependencies
+requests>=2.31.0
 selenium==4.12.0
-Shed==0.10.6
+
+# Optional: For loading .env files
+python-dotenv>=1.0.0
